@@ -2,13 +2,14 @@ name: CI Pipeline
 
 on:
   push:
-    branches: ['*']
+    branches: ['**']
   pull_request:
     branches: [main]
 
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,7 +19,10 @@ jobs:
       - run: npm run lint
 
   unit-tests:
+    # Lint must pass first so we fail fast on syntax/style errors before running unit tests
+    needs: [lint]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,7 +32,10 @@ jobs:
       - run: npm test
 
   build:
+    # Lint must pass first before spending runner time building the application artifact
+    needs: [lint]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -36,32 +43,53 @@ jobs:
           node-version: '20'
       - run: npm ci
       - run: npm run build
-      # Problem 4: no upload-artifact step — dist/ is never saved
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-build
+          path: dist/
 
   integration-tests:
+    # Build must finish and upload the app-build artifact before integration tests can verify dist/
+    needs: [build]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
       - run: npm ci
-      # Problem 2: no download-artifact — dist/ does not exist on this machine
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-build
+          path: dist
       - run: npm run test:integration
 
   deploy-staging:
+    # Staging deployment requires both unit tests and integration tests to pass
+    needs: [unit-tests, integration-tests]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # Problem 3: no if condition — runs on every branch
+    timeout-minutes: 15
     steps:
       - run: echo "Deploying to staging environment"
 
   deploy-production:
+    # Production deployment requires staging deployment to succeed first
+    needs: [deploy-staging]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - run: echo "Deploying to production environment"
 
   notify:
+    # Wait for all pipeline jobs to finish before sending the final status notification
+    needs: [lint, unit-tests, build, integration-tests, deploy-staging, deploy-production]
+    if: always()
     runs-on: ubuntu-latest
-    # Problem 6: no if: always() — skipped when upstream fails
+    timeout-minutes: 10
     steps:
       - run: echo "Pipeline notification sent"
